@@ -23,7 +23,7 @@ cargo test          # game-rule tests
 | Input | Action |
 |---|---|
 | Left click | Reveal (the first click is always safe and opens an area) |
-| Right click or Shift+click | Flag → `?` → blank (turn `?` off with **Marks**). Shift+click is easier on a trackpad, and it never reveals a cell |
+| Right click or Shift+click | Flag → `?` → blank (turn `?` off with **Marks**). Shift+click is easier on a trackpad: it flags without revealing on hidden cells, and chords on revealed numbers just like a left click |
 | Both buttons, middle click, or left click on a number | Chord: reveal neighbours once the right number of flags are placed |
 | Smiley / F2 / N | New game |
 | 1 / 2 / 3 / 4 (or C) | Beginner / Intermediate / Expert / Custom… |

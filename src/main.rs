@@ -1,7 +1,9 @@
+mod board;
 mod draw;
 mod game;
 mod scores;
 
+use board::{Board, Frame};
 use draw::{Face, FACE_SIZE, HILITE, INK, LED_H, LED_W, NAVY, SHADOW, SILVER};
 use game::{Config, Game, Mark, Mode, Status};
 use scores::{Leaderboard, Placement, Run};
@@ -583,12 +585,9 @@ struct App {
     /// The end-of-game summary and when to show it.
     pending_summary: Option<(f64, SummaryDialog)>,
     face_down: bool,
-    /// Left button went down on the board and hasn't been released yet.
-    left_board: bool,
-    /// Both buttons (or middle) are down: releasing will chord.
-    chording: bool,
-    /// After a chord, ignore further releases until every button is up.
-    swallow: bool,
+    /// Board click state machine: which buttons are in play, and whether
+    /// input is swallowed.
+    board: Board,
     quit: bool,
     window: WindowFit,
 }
@@ -668,9 +667,7 @@ impl App {
             last_run: None,
             pending_summary: None,
             face_down: false,
-            left_board: false,
-            chording: false,
-            swallow: false,
+            board: Board::default(),
             quit: false,
             window: WindowFit::new(window_size(config).into()),
         }
@@ -681,9 +678,8 @@ impl App {
         self.started_at = None;
         self.finished_at = None;
         self.pending_summary = None;
-        self.left_board = false;
-        self.chording = false;
-        self.swallow = true;
+        self.board = Board::default();
+        self.board.swallow = true;
     }
 
     fn set_config(&mut self, mode: Mode, config: Config) {
@@ -843,7 +839,7 @@ impl App {
             }
             if self.menu_open {
                 self.menu_open = false;
-                self.swallow = true;
+                self.board.swallow = true;
                 if let Some((item, _)) = menu_layout().into_iter().find(|(_, r)| r.contains(mouse)) {
                     self.activate(item);
                 }
@@ -852,7 +848,7 @@ impl App {
         }
         if self.menu_open && is_mouse_button_pressed(MouseButton::Right) {
             self.menu_open = false;
-            self.swallow = true;
+            self.board.swallow = true;
             return true;
         }
         self.menu_open
@@ -875,65 +871,20 @@ impl App {
         use MouseButton::{Left, Middle, Right};
         let (l_down, r_down, m_down) =
             (is_mouse_button_down(Left), is_mouse_button_down(Right), is_mouse_button_down(Middle));
-
-        if !self.game.is_over() {
-            let cell = self.cell_at(mouse);
-
-            let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-            if is_mouse_button_pressed(Left)
-                && !self.swallow
-                && let Some((x, y)) = cell
-            {
-                if shift && !r_down {
-                    // Shift+click marks like a right click (handy on trackpads). Swallow the
-                    // rest of the press so releasing can never reveal the cell.
-                    self.game.toggle_mark(x, y, self.marks);
-                    self.swallow = true;
-                } else {
-                    self.left_board = true;
-                    if r_down {
-                        self.chording = true;
-                    }
-                }
-            }
-            if is_mouse_button_pressed(Right) && !self.swallow {
-                if self.left_board && l_down {
-                    self.chording = true;
-                } else if let Some((x, y)) = cell {
-                    self.game.toggle_mark(x, y, self.marks);
-                }
-            }
-            if is_mouse_button_pressed(Middle) && cell.is_some() && !self.swallow {
-                self.chording = true;
-            }
-
-            let released = is_mouse_button_released(Left)
-                || is_mouse_button_released(Right)
-                || is_mouse_button_released(Middle);
-            if released && self.chording {
-                if let Some((x, y)) = cell {
-                    self.game.chord(x, y);
-                }
-                self.chording = false;
-                self.left_board = false;
-                self.swallow = true;
-            } else if is_mouse_button_released(Left) && self.left_board {
-                if let Some((x, y)) = cell {
-                    if self.game.cell(x, y).revealed {
-                        self.game.chord(x, y);
-                    } else {
-                        self.game.reveal(x, y);
-                    }
-                }
-                self.left_board = false;
-            }
-        }
-
-        if !l_down && !r_down && !m_down {
-            self.swallow = false;
-            self.left_board = false;
-            self.chording = false;
-        }
+        let frame = Frame {
+            left_pressed: is_mouse_button_pressed(Left),
+            left_released: is_mouse_button_released(Left),
+            middle_pressed: is_mouse_button_pressed(Middle),
+            middle_released: is_mouse_button_released(Middle),
+            right_pressed: is_mouse_button_pressed(Right),
+            right_released: is_mouse_button_released(Right),
+            left_down: l_down,
+            right_down: r_down,
+            middle_down: m_down,
+            shift: is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift),
+            cell: self.cell_at(mouse),
+        };
+        self.board.frame(frame, &mut self.game, self.marks);
     }
 
     fn track_time(&mut self) {
@@ -952,7 +903,7 @@ impl App {
     // ------------------------------------------------------------ rendering
 
     fn interacting(&self) -> bool {
-        !self.game.is_over() && !self.swallow && !self.menu_open && self.dialog.is_none()
+        !self.game.is_over() && !self.board.swallow && !self.menu_open && self.dialog.is_none()
     }
 
     /// Cells drawn sunken while the mouse is held (single press or chord preview).
@@ -961,8 +912,8 @@ impl App {
             return vec![];
         }
         let Some((x, y)) = self.cell_at(mouse) else { return vec![] };
-        let left = self.left_board && is_mouse_button_down(MouseButton::Left);
-        if self.chording || (left && self.game.cell(x, y).revealed) {
+        let left = self.board.left_board && is_mouse_button_down(MouseButton::Left);
+        if self.board.chording || (left && self.game.cell(x, y).revealed) {
             std::iter::once((x, y)).chain(self.game.neighbors(x, y)).collect()
         } else if left {
             vec![(x, y)]
@@ -975,7 +926,7 @@ impl App {
         match self.game.status() {
             Status::Lost => Face::Dead,
             Status::Won => Face::Cool,
-            _ if self.interacting() && (self.chording || (self.left_board && is_mouse_button_down(MouseButton::Left))) => {
+            _ if self.interacting() && (self.board.chording || (self.board.left_board && is_mouse_button_down(MouseButton::Left))) => {
                 Face::Surprised
             }
             _ => Face::Smile,
