@@ -9,6 +9,10 @@ cargo run --release
 cargo test          # game-rule tests
 ```
 
+## Install
+
+On Arch (and Omarchy), `bin/install` builds the `minesweeper-classic` package and installs it with pacman, adding the `minesweeper` command and a launcher entry with the app icon. If the unrelated AUR `minesweeper` package is installed, pacman offers to replace it, since both provide `/usr/bin/minesweeper`.
+
 ## Modes
 
 | Mode         | Size    | Mines |
@@ -35,7 +39,7 @@ In the Custom dialog, hold **Shift** to step by 10. Holding a +/− button auto-
 
 ## Leaderboard
 
-Every win on Beginner, Intermediate or Expert is recorded; **Game → Leaderboard...** (or **L**) shows the ten fastest for each. When a game ends, a summary pops up with your time and, for a ranked win, your place among all your wins on that difficulty and its percentile (the share of your other wins it beat). In the summary, Enter starts a new game, Esc closes it and L opens the leaderboard. Custom games and losses aren't ranked.
+Every finished game on Beginner, Intermediate or Expert is recorded, wins and losses alike; **Game → Leaderboard...** (or **L**) shows the ten best for each. Games rank by mines identified, then time. A mine counts as identified when it's flagged, and every flag on a safe cell takes one back, so flagging everything scores nothing. A win identifies every mine, so wins always rank above losses, fastest first. When a game ends, a summary pops up with your time and your place among all your games on that difficulty, plus its percentile (the share of your other games it beat). In the summary, Enter starts a new game, Esc closes it and L opens the leaderboard. Custom games aren't ranked.
 
 Times are kept in `~/.local/share/minesweeper/leaderboard.tsv` (`$XDG_DATA_HOME` if set) on Linux and `~/Library/Application Support/Minesweeper/leaderboard.tsv` on macOS.
 

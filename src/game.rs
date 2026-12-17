@@ -112,6 +112,10 @@ impl Game {
         }
     }
 
+    pub fn config(&self) -> Config {
+        self.config
+    }
+
     pub fn status(&self) -> Status {
         self.status
     }
@@ -128,6 +132,17 @@ impl Game {
     /// Mines minus flags placed. Goes negative if the player over-flags, like the original.
     pub fn mines_left(&self) -> i32 {
         self.config.mines as i32 - self.flags as i32
+    }
+
+    /// Mines the player has pinned down: flags on mines minus flags on safe cells,
+    /// floored at 0, so flagging everything scores nothing. A win counts every mine.
+    pub fn mines_identified(&self) -> usize {
+        let (right, wrong) = self
+            .cells
+            .iter()
+            .filter(|c| c.mark == Mark::Flag)
+            .fold((0usize, 0usize), |(right, wrong), c| if c.mine { (right + 1, wrong) } else { (right, wrong + 1) });
+        right.saturating_sub(wrong)
     }
 
     /// Share of the safe cells uncovered so far, 0.0-1.0.
@@ -434,6 +449,24 @@ mod tests {
         g.reveal(3, 3);
         assert_eq!(g.status(), Status::Ready);
         assert!(!g.cell(3, 3).revealed);
+    }
+
+    #[test]
+    fn mines_identified_nets_out_wrong_flags_and_counts_every_mine_on_a_win() {
+        let mut g = Game::with_mines(3, 3, &[(0, 0), (2, 2)]);
+        g.toggle_mark(0, 0, false);
+        assert_eq!(g.mines_identified(), 1);
+        g.toggle_mark(1, 0, false);
+        assert_eq!(g.mines_identified(), 0, "a wrong flag cancels a right one");
+        g.toggle_mark(2, 0, false);
+        assert_eq!(g.mines_identified(), 0, "floored at zero, never negative");
+        g.toggle_mark(1, 0, false);
+        g.toggle_mark(2, 0, false);
+        for (x, y) in [(1, 0), (2, 0), (0, 1), (1, 1), (2, 1), (0, 2), (1, 2)] {
+            g.reveal(x, y);
+        }
+        assert_eq!(g.status(), Status::Won);
+        assert_eq!(g.mines_identified(), 2, "a win flags every mine");
     }
 
     #[test]

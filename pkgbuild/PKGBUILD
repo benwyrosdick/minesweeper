@@ -1,4 +1,6 @@
-pkgname=minesweeper
+# Not "minesweeper": that name belongs to an unrelated AUR game, and `yay -Sua` (run by
+# `omarchy update`) would "upgrade" this package to it.
+pkgname=minesweeper-classic
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Classic Minesweeper'
@@ -6,6 +8,8 @@ arch=('x86_64' 'aarch64')
 license=('unknown')
 # miniquad loads these with dlopen at startup, so the linker doesn't record them.
 depends=('glibc' 'gcc-libs' 'libx11' 'libxi' 'libglvnd')
+# Both install /usr/bin/minesweeper.
+conflicts=('minesweeper')
 # Built with the cargo on PATH (rustup here), so no makedepends that would pull in
 # Arch's rust package alongside it.
 options=('!debug' '!lto')

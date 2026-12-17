@@ -1,7 +1,10 @@
-//! Winning times for the preset difficulties, kept in a small text file so they last
-//! between sessions. Each line is `mode<TAB>milliseconds<TAB>unix-seconds`.
+//! Finished games on the preset difficulties, kept in a small text file so they last
+//! between sessions. Each line is `mode<TAB>milliseconds<TAB>unix-seconds<TAB>mines`,
+//! where `mines` is how many mines the player identified. Lines from before losses were
+//! recorded have no `mines` field; they are all wins.
 
 use crate::game::Mode;
+use std::cmp::Reverse;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -15,9 +18,28 @@ pub struct Run {
     pub millis: u64,
     /// When the run finished, in seconds since the Unix epoch.
     pub when: u64,
+    /// Mines identified (see `Game::mines_identified`): all of them exactly when the run
+    /// was a win, since a loss means a mine went unflagged.
+    pub mines: usize,
 }
 
-/// Where a run landed among every win recorded for its difficulty.
+impl Run {
+    pub fn won(&self) -> bool {
+        self.mines == mine_total(self.mode)
+    }
+
+    /// Better runs sort first: more mines identified, then faster.
+    fn key(&self) -> (Reverse<usize>, u64) {
+        (Reverse(self.mines), self.millis)
+    }
+}
+
+/// Mines on a preset board.
+pub fn mine_total(mode: Mode) -> usize {
+    mode.preset().map_or(0, |c| c.mines)
+}
+
+/// Where a run landed among every run recorded for its difficulty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placement {
     /// 1-based; ties share the better place.
@@ -48,13 +70,17 @@ fn parse(contents: &str) -> Vec<Run> {
             let mode = mode_from_key(fields.next()?)?;
             let millis = fields.next()?.parse().ok()?;
             let when = fields.next()?.parse().ok()?;
-            Some(Run { mode, millis, when })
+            let mines = match fields.next() {
+                None => mine_total(mode),
+                Some(m) => m.parse().ok().filter(|&m| m <= mine_total(mode))?,
+            };
+            Some(Run { mode, millis, when, mines })
         })
         .collect()
 }
 
 fn line(run: &Run) -> String {
-    format!("{}\t{}\t{}\n", mode_key(run.mode).unwrap_or("custom"), run.millis, run.when)
+    format!("{}\t{}\t{}\t{}\n", mode_key(run.mode).unwrap_or("custom"), run.millis, run.when, run.mines)
 }
 
 /// `$XDG_DATA_HOME/minesweeper` (usually `~/.local/share/minesweeper`) on Linux, and
@@ -88,7 +114,7 @@ impl Leaderboard {
         Leaderboard { path, runs }
     }
 
-    /// Adds a win and appends it to the file. The run counts for this session even if
+    /// Adds a run and appends it to the file. The run counts for this session even if
     /// saving fails; the error is returned so the player can be told.
     pub fn record(&mut self, run: Run) -> (Placement, io::Result<()>) {
         self.runs.push(run);
@@ -104,10 +130,11 @@ impl Leaderboard {
         OpenOptions::new().create(true).append(true).open(path)?.write_all(line(run).as_bytes())
     }
 
-    /// Every win for `mode`, fastest first; earlier runs win ties.
+    /// Every run for `mode`, best first (see `Run::key`); earlier runs win ties. Wins
+    /// identify every mine, so they all rank above every loss.
     pub fn ranked(&self, mode: Mode) -> Vec<Run> {
         let mut runs: Vec<Run> = self.runs.iter().copied().filter(|r| r.mode == mode).collect();
-        runs.sort_by_key(|r| (r.millis, r.when));
+        runs.sort_by_key(|r| (r.key(), r.when));
         runs
     }
 
@@ -118,12 +145,18 @@ impl Leaderboard {
     }
 
     pub fn placement(&self, run: &Run) -> Placement {
-        let times: Vec<u64> = self.runs.iter().filter(|r| r.mode == run.mode).map(|r| r.millis).collect();
-        let faster = times.iter().filter(|&&t| t < run.millis).count();
-        let slower = times.iter().filter(|&&t| t > run.millis).count();
-        let others = times.len().saturating_sub(1);
-        let percentile = if others == 0 { 100 } else { (100 * slower / others) as u32 };
-        Placement { rank: faster + 1, total: times.len(), percentile }
+        let key = run.key();
+        let (mut total, mut better, mut worse) = (0usize, 0usize, 0usize);
+        for other in self.runs.iter().filter(|r| r.mode == run.mode) {
+            total += 1;
+            match other.key().cmp(&key) {
+                std::cmp::Ordering::Less => better += 1,
+                std::cmp::Ordering::Greater => worse += 1,
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        let percentile = (100 * worse).checked_div(total.saturating_sub(1)).map_or(100, |p| p as u32);
+        Placement { rank: better + 1, total, percentile }
     }
 }
 
@@ -170,8 +203,13 @@ pub fn format_date(when: u64) -> String {
 mod tests {
     use super::*;
 
+    /// A win.
     fn run(mode: Mode, millis: u64, when: u64) -> Run {
-        Run { mode, millis, when }
+        Run { mode, millis, when, mines: mine_total(mode) }
+    }
+
+    fn loss(mode: Mode, mines: usize, millis: u64, when: u64) -> Run {
+        Run { mode, millis, when, mines }
     }
 
     fn board(runs: &[Run]) -> Leaderboard {
@@ -180,10 +218,26 @@ mod tests {
 
     #[test]
     fn parse_round_trips_and_skips_junk() {
-        let runs = [run(Mode::Beginner, 12_345, 1), run(Mode::Expert, 99_000, 2)];
+        let runs = [run(Mode::Beginner, 12_345, 1), run(Mode::Expert, 99_000, 2), loss(Mode::Expert, 0, 3_000, 3)];
         let mut text: String = runs.iter().map(line).collect();
-        text.push_str("garbage\nbeginner\tnope\t3\ncustom\t1\t2\n");
-        assert_eq!(parse(&text), runs);
+        text.push_str("garbage\nbeginner\tnope\t3\ncustom\t1\t2\nbeginner\t1\t2\t11\n");
+        assert_eq!(parse(&text), runs, "skips junk, custom runs and impossible mine counts");
+        assert_eq!(parse("intermediate\t5000\t9\n"), [run(Mode::Intermediate, 5_000, 9)], "old lines are wins");
+    }
+
+    #[test]
+    fn wins_rank_above_losses_and_losses_by_mines_then_time() {
+        let runs = [
+            loss(Mode::Expert, 60, 50_000, 1),
+            run(Mode::Expert, 300_000, 2),
+            loss(Mode::Expert, 98, 400_000, 3),
+            loss(Mode::Expert, 60, 40_000, 4),
+            run(Mode::Expert, 200_000, 5),
+        ];
+        let b = board(&runs);
+        assert_eq!(b.ranked(Mode::Expert), [runs[4], runs[1], runs[2], runs[3], runs[0]]);
+        assert!(runs[1].won() && !runs[2].won());
+        assert_eq!(b.placement(&runs[2]), Placement { rank: 3, total: 5, percentile: 50 });
     }
 
     #[test]

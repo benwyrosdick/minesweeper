@@ -367,11 +367,13 @@ const BOARD_ROW_H: f32 = 20.0;
 /// Sized to their labels; together they span the list below.
 const TAB_W: [f32; 3] = [84.0, 108.0, 76.0];
 
-/// The ten fastest wins for each preset, one difficulty at a time behind tabs.
+/// The ten best runs for each preset (wins by time, then losses by mines identified
+/// and time), one difficulty at a time behind tabs.
 struct LeaderboardDialog {
     tab: usize,
     tops: [Vec<Run>; 3],
-    totals: [usize; 3],
+    /// Runs and wins recorded for each preset.
+    totals: [(usize, usize); 3],
     /// The run just played, highlighted if it made the list.
     highlight: Option<Run>,
 }
@@ -381,7 +383,10 @@ impl LeaderboardDialog {
         LeaderboardDialog {
             tab: scores::RANKED.iter().position(|&m| m == mode).unwrap_or(0),
             tops: scores::RANKED.map(|m| board.top(m)),
-            totals: scores::RANKED.map(|m| board.ranked(m).len()),
+            totals: scores::RANKED.map(|m| {
+                let runs = board.ranked(m);
+                (runs.len(), runs.iter().filter(|r| r.won()).count())
+            }),
             highlight,
         }
     }
@@ -439,16 +444,18 @@ impl LeaderboardDialog {
         let lb = self.list_rect();
         draw_rectangle(lb.x, lb.y, lb.w, lb.h, HILITE);
         draw::bevel(lb.x, lb.y, lb.w, lb.h, 2.0, false);
-        let (rank_right, time_right, date_x) = (lb.x + 36.0, lb.x + 130.0, lb.x + 158.0);
+        let (rank_right, mines_right, time_right, date_x) =
+            (lb.x + 30.0, lb.x + 92.0, lb.x + 164.0, lb.x + 184.0);
         let header = lb.y + 19.0;
         text("#", rank_right - text_width("#"), header, SHADOW);
+        text("Mines", mines_right - text_width("Mines"), header, SHADOW);
         text("Seconds", time_right - text_width("Seconds"), header, SHADOW);
         text("Date", date_x, header, SHADOW);
         draw_rectangle(lb.x + 6.0, lb.y + 25.0, lb.w - 12.0, 1.0, SHADOW);
 
         let top = &self.tops[self.tab];
         if top.is_empty() {
-            let msg = "No wins yet.";
+            let msg = "No games yet.";
             text(msg, lb.x + (lb.w - text_width(msg)) / 2.0, lb.y + lb.h / 2.0 + 6.0, SHADOW);
         }
         for (i, run) in top.iter().enumerate() {
@@ -459,16 +466,20 @@ impl LeaderboardDialog {
             }
             let color = if mine { HILITE } else { INK };
             let (rank, time) = (format!("{}.", i + 1), scores::format_time(run.millis));
+            let mines = format!("{}/{}", run.mines, scores::mine_total(run.mode));
             text(&rank, rank_right - text_width(&rank), y + 15.0, color);
+            text(&mines, mines_right - text_width(&mines), y + 15.0, color);
             text(&time, time_right - text_width(&time), y + 15.0, color);
             text(&scores::format_date(run.when), date_x, y + 15.0, color);
         }
 
         let close = self.close_rect();
-        let total = match self.totals[self.tab] {
-            1 => "1 win".to_owned(),
-            n => format!("{n} wins"),
-        };
+        let (runs, wins) = self.totals[self.tab];
+        let total = format!(
+            "{runs} {}, {wins} {}",
+            if runs == 1 { "game" } else { "games" },
+            if wins == 1 { "win" } else { "wins" }
+        );
         text(&total, r.x + 16.0, close.y + 21.0, INK);
         button(close, "Close", is_mouse_button_down(MouseButton::Left) && close.contains(mouse));
     }
@@ -477,23 +488,43 @@ impl LeaderboardDialog {
 // ---------------------------------------------------------------- end-of-game summary
 
 const SUMMARY_W: f32 = 280.0;
+/// Fits `SUMMARY_ROWS` rows; each row past that adds `SUMMARY_ROW_H`.
 const SUMMARY_H: f32 = 210.0;
+const SUMMARY_ROWS: usize = 4;
+const SUMMARY_ROW_H: f32 = 24.0;
 /// Pause before the summary pops up, so the finished board (or the explosion) shows first.
 const SUMMARY_DELAY: f64 = 0.6;
 
 struct SummaryDialog {
     mode: Mode,
     won: bool,
-    millis: u64,
-    cleared: f32,
-    /// Where the run placed; only wins on a preset difficulty are ranked.
+    rows: Vec<(&'static str, String)>,
+    /// Where the run placed; only games on a preset difficulty are ranked.
     placement: Option<Placement>,
     saved: bool,
 }
 
 impl SummaryDialog {
+    fn new(mode: Mode, game: &Game, millis: u64, placement: Option<Placement>, saved: bool) -> Self {
+        let won = game.status() == Status::Won;
+        let mut rows = vec![
+            ("Difficulty", mode_name(mode).to_owned()),
+            ("Time", format!("{} s", scores::format_time(millis))),
+        ];
+        if !won {
+            rows.push(("Mines", format!("{} of {}", game.mines_identified(), game.config().mines)));
+            rows.push(("Cleared", format!("{:.0}%", (game.cleared() * 100.0).floor())));
+        }
+        if let Some(p) = placement {
+            rows.push(("Place", format!("{} of {}", scores::ordinal(p.rank), p.total)));
+            rows.push(("Percentile", scores::ordinal(p.percentile as usize)));
+        }
+        SummaryDialog { mode, won, rows, placement, saved }
+    }
+
     fn rect(&self) -> Rect {
-        centered(SUMMARY_W, SUMMARY_H)
+        let extra = self.rows.len().saturating_sub(SUMMARY_ROWS) as f32 * SUMMARY_ROW_H;
+        centered(SUMMARY_W, SUMMARY_H + extra)
     }
 
     fn new_game_rect(&self) -> Rect {
@@ -522,29 +553,14 @@ impl SummaryDialog {
         clicked(self.close_rect(), mouse).then_some(Action::Close)
     }
 
-    fn rows(&self) -> Vec<(&'static str, String)> {
-        let mut rows = vec![
-            ("Difficulty", mode_name(self.mode).to_owned()),
-            ("Time", format!("{} s", scores::format_time(self.millis))),
-        ];
-        match self.placement {
-            Some(p) => {
-                rows.push(("Place", format!("{} of {}", scores::ordinal(p.rank), p.total)));
-                rows.push(("Percentile", scores::ordinal(p.percentile as usize)));
-            }
-            None if !self.won => rows.push(("Cleared", format!("{:.0}%", (self.cleared * 100.0).floor()))),
-            None => {}
-        }
-        rows
-    }
-
     fn note(&self) -> &'static str {
         match self.placement {
             _ if !self.saved => "Couldn't save this run.",
-            None if !self.won => "Only wins go on the leaderboard.",
             None => "Custom games aren't ranked.",
-            Some(p) if p.total == 1 => "Your first win!",
-            Some(p) if p.rank == 1 => "New best time!",
+            Some(p) if p.total == 1 && self.won => "Your first win!",
+            Some(p) if p.total == 1 => "Your first game!",
+            Some(p) if p.rank == 1 && self.won => "New best time!",
+            Some(p) if p.rank == 1 => "Your best game yet!",
             Some(p) if p.rank <= scores::TOP => "You made the top ten!",
             Some(_) => "",
         }
@@ -553,13 +569,13 @@ impl SummaryDialog {
     fn draw(&self, mouse: Vec2) {
         let r = self.rect();
         dialog_frame(r, if self.won { "You won!" } else { "Game over" });
-        for (i, (label, value)) in self.rows().iter().enumerate() {
-            let y = r.y + 54.0 + i as f32 * 24.0;
+        for (i, (label, value)) in self.rows.iter().enumerate() {
+            let y = r.y + 54.0 + i as f32 * SUMMARY_ROW_H;
             text(label, r.x + 24.0, y, INK);
             text(value, r.x + 124.0, y, INK);
         }
         let note = self.note();
-        text(note, r.x + (r.w - text_width(note)) / 2.0, r.y + 152.0, NAVY);
+        text(note, r.x + (r.w - text_width(note)) / 2.0, r.y + r.h - 58.0, NAVY);
 
         let held = is_mouse_button_down(MouseButton::Left);
         let (new_game, close) = (self.new_game_rect(), self.close_rect());
@@ -580,7 +596,7 @@ struct App {
     menu_open: bool,
     dialog: Option<Dialog>,
     leaderboard: Leaderboard,
-    /// The latest recorded win, highlighted on the leaderboard.
+    /// The latest recorded game, highlighted on the leaderboard.
     last_run: Option<Run>,
     /// The end-of-game summary and when to show it.
     pending_summary: Option<(f64, SummaryDialog)>,
@@ -720,14 +736,13 @@ impl App {
     fn finish(&mut self, now: f64) {
         let start = self.started_at.unwrap_or(now);
         let millis = ((now - start) * 1000.0).round() as u64;
-        let won = self.game.status() == Status::Won;
         let (mut placement, mut saved) = (None, true);
-        if won && scores::mode_key(self.mode).is_some() {
+        if scores::mode_key(self.mode).is_some() {
             let when = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let run = Run { mode: self.mode, millis, when };
+            let run = Run { mode: self.mode, millis, when, mines: self.game.mines_identified() };
             let (p, result) = self.leaderboard.record(run);
             if let Err(e) = result {
                 eprintln!("minesweeper: couldn't save the leaderboard: {e}");
@@ -736,8 +751,7 @@ impl App {
             placement = Some(p);
             self.last_run = Some(run);
         }
-        let summary =
-            SummaryDialog { mode: self.mode, won, millis, cleared: self.game.cleared(), placement, saved };
+        let summary = SummaryDialog::new(self.mode, &self.game, millis, placement, saved);
         self.pending_summary = Some((now + SUMMARY_DELAY, summary));
     }
 
